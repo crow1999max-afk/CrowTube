@@ -34,6 +34,7 @@ import com.crow.crowtube.ui.theme.*
 @Composable
 fun CrowTubeApp(viewModel: MainViewModel = viewModel()) {
     val uiState by viewModel.uiState.collectAsState()
+    val context = LocalContext.current
 
     Scaffold(
         containerColor = DarkBackground,
@@ -70,7 +71,7 @@ fun CrowTubeApp(viewModel: MainViewModel = viewModel()) {
         ) {
             // Search Bar
             SearchBar(
-                query = viewModel.query,
+                query = viewModel.query.value,
                 onQueryChange = { viewModel.onQueryChange(it) },
                 onSearch = { viewModel.searchVideo(it) },
                 isLoading = uiState is UiState.Loading
@@ -89,7 +90,7 @@ fun CrowTubeApp(viewModel: MainViewModel = viewModel()) {
                 is UiState.Success -> {
                     VideoInfoCard(
                         info = state.info,
-                        onDownload = { quality -> viewModel.downloadVideo(state.info, quality) },
+                        onDownload = { quality -> viewModel.downloadVideo(state.info, quality, context) },
                         isDownloading = false
                     )
                 }
@@ -118,7 +119,7 @@ fun CrowTubeApp(viewModel: MainViewModel = viewModel()) {
                     DownloadCompleteCard()
                 }
                 is UiState.Error -> {
-                    ErrorCard(state.message, onRetry = { viewModel.searchVideo(viewModel.query) })
+                    ErrorCard(state.message, onRetry = { viewModel.searchVideo(viewModel.query.value) })
                 }
             }
         }
@@ -435,7 +436,7 @@ fun DownloadCompleteCard() {
             )
             Spacer(Modifier.height(16.dp))
             Text(
-                "تم التحميل بنجاح! 🎉",
+                "تم التحميل بنجاح!",
                 color = TextPrimary,
                 style = MaterialTheme.typography.headlineMedium,
                 textAlign = TextAlign.Center

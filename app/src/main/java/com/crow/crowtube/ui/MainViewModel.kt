@@ -7,13 +7,16 @@ import android.os.Environment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.kiulian.downloader.YoutubeDownloader
-import com.github.kiulian.downloader.downloader.request.RequestVideoInfo
+import com.github.kiulian.downloader.download.DownloadOptions
+import com.github.kiulian.downloader.model.videos.VideoInfo
+import com.github.kiulian.downloader.model.videos.formats.Format
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 
 data class VideoInfoData(
     val videoId: String = "",
@@ -47,7 +50,7 @@ class MainViewModel : ViewModel() {
 
     var query = MutableStateFlow("")
 
-    private val downloader = YoutubeDownloader()
+    private val downloader = YoutubeDownloader.create()
 
     fun onQueryChange(newQuery: String) {
         query.value = newQuery
@@ -59,22 +62,15 @@ class MainViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.value = UiState.Loading
             try {
-                val videoId = extractVideoId(url)
-                if (videoId == null) {
-                    _uiState.value = UiState.Error("رابط يوتيوب غير صالح. تأكد من الرابط وحاول مجدداً.")
-                    return@launch
+                val videoInfo: VideoInfo = withContext(Dispatchers.IO) {
+                    downloader.videoInfo(url)
                 }
 
-                val request = RequestVideoInfo(videoId)
-                val response = withContext(Dispatchers.IO) {
-                    downloader.getVideoInfo(request)
-                }
-
-                val details = response.details()
-                val formats = response.videoFormats().map { format ->
+                val details = videoInfo.details()
+                val formats = videoInfo.formats().map { format ->
                     VideoFormat(
-                        itag = format.videoQuality().name,
-                        label = "${format.videoQuality().name} - ${format.format().extension().value}",
+                        itag = format.itag().id().toString(),
+                        label = buildQualityLabel(format),
                         fileSize = format.contentLength().let {
                             if (it > 0) formatBytes(it) else ""
                         },
@@ -83,10 +79,10 @@ class MainViewModel : ViewModel() {
                 }.distinctBy { it.itag }
 
                 val info = VideoInfoData(
-                    videoId = videoId,
+                    videoId = details.videoId(),
                     title = details.title(),
                     author = details.author(),
-                    thumbnailUrl = details.thumbnails().firstOrNull() ?: "",
+                    thumbnailUrl = details.thumbnails().firstOrNull()?.url() ?: "",
                     duration = formatDuration(details.lengthSeconds()),
                     viewCount = formatViewCount(details.viewCount()),
                     formats = formats
@@ -101,15 +97,24 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    fun downloadVideo(info: VideoInfoData, quality: String) {
+    fun downloadVideo(info: VideoInfoData, quality: String, context: Context) {
         viewModelScope.launch {
             _uiState.value = UiState.Downloading(info)
             try {
-                val format = info.formats.find { it.itag == quality }
+                val videoInfo: VideoInfo = withContext(Dispatchers.IO) {
+                    downloader.videoInfo(info.videoId)
+                }
+
+                val format = videoInfo.formats().find { it.itag().id().toString() == quality }
                 if (format != null) {
-                    // Use DownloadManager for actual download
-                    val context = androidx.compose.ui.platform.LocalContext.current
-                    // Note: This is a simplified approach - in production, use a proper download service
+                    val fileName = "${sanitizeFileName(info.title)}.${format.format().extension().value()}"
+                    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    val outputFile = File(downloadsDir, fileName)
+
+                    withContext(Dispatchers.IO) {
+                        downloader.download(format, outputFile.toPath(), DownloadOptions.defaults())
+                    }
+
                     _uiState.value = UiState.DownloadComplete
                 } else {
                     _uiState.value = UiState.Error("لم يتم العثور على الجودة المطلوبة")
@@ -120,16 +125,19 @@ class MainViewModel : ViewModel() {
         }
     }
 
-    private fun extractVideoId(url: String): String? {
-        val patterns = listOf(
-            Regex("""(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/embed/|youtube\.com/v/|youtube\.com/shorts/)([a-zA-Z0-9_-]{11})"""),
-            Regex("""^([a-zA-Z0-9_-]{11})$""")
-        )
-        for (pattern in patterns) {
-            val match = pattern.find(url)
-            if (match != null) return match.groupValues[1]
+    private fun buildQualityLabel(format: Format): String {
+        val quality = format.videoQuality()
+        val ext = format.format().extension().value()
+        return if (quality != com.github.kiulian.downloader.model.videos.formats.VideoQuality.UNKNOWN) {
+            "${quality.name} - $ext"
+        } else {
+            "${format.format().name} - $ext"
         }
-        return null
+    }
+
+    private fun sanitizeFileName(name: String): String {
+        return name.replace(Regex("""[<>:"/\\|?*]"""), "_")
+            .take(200)
     }
 
     private fun formatDuration(seconds: Int): String {
