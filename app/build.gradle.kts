@@ -67,8 +67,8 @@ dependencies {
     // Coil for image loading
     implementation("io.coil-kt:coil-compose:2.5.0")
 
-    // YouTube Downloader
-    implementation("com.github.sealedtx:java-youtube-downloader:3.2.0")
+    // YouTube Downloader - v3.3.1
+    implementation("com.github.sealedtx:java-youtube-downloader:3.3.1")
 
     // Coroutines
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.7.3")

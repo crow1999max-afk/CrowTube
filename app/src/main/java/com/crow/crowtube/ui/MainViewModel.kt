@@ -1,13 +1,10 @@
 package com.crow.crowtube.ui
 
-import android.app.DownloadManager
 import android.content.Context
-import android.net.Uri
 import android.os.Environment
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.github.kiulian.downloader.YoutubeDownloader
-import com.github.kiulian.downloader.download.DownloadOptions
 import com.github.kiulian.downloader.model.videos.VideoInfo
 import com.github.kiulian.downloader.model.videos.formats.Format
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +14,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.FileOutputStream
+import java.net.HttpURLConnection
+import java.net.URL
 
 data class VideoInfoData(
     val videoId: String = "",
@@ -50,7 +50,7 @@ class MainViewModel : ViewModel() {
 
     var query = MutableStateFlow("")
 
-    private val downloader = YoutubeDownloader.create()
+    private val downloader = YoutubeDownloader()
 
     fun onQueryChange(newQuery: String) {
         query.value = newQuery
@@ -62,12 +62,19 @@ class MainViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.value = UiState.Loading
             try {
-                val videoInfo: VideoInfo = withContext(Dispatchers.IO) {
-                    downloader.videoInfo(url)
+                val videoId = extractVideoId(url)
+                if (videoId == null) {
+                    _uiState.value = UiState.Error("رابط يوتيوب غير صالح. تأكد من الرابط وحاول مجدداً.")
+                    return@launch
                 }
 
-                val details = videoInfo.details()
-                val formats = videoInfo.formats().map { format ->
+                val request = com.github.kiulian.downloader.downloader.request.RequestVideoInfo(videoId)
+                val response = withContext(Dispatchers.IO) {
+                    downloader.getVideoInfo(request)
+                }
+
+                val details = response.details()
+                val formats = response.videoFormats().map { format ->
                     VideoFormat(
                         itag = format.itag().id().toString(),
                         label = buildQualityLabel(format),
@@ -79,10 +86,12 @@ class MainViewModel : ViewModel() {
                 }.distinctBy { it.itag }
 
                 val info = VideoInfoData(
-                    videoId = details.videoId(),
+                    videoId = videoId,
                     title = details.title(),
                     author = details.author(),
-                    thumbnailUrl = details.thumbnails().firstOrNull()?.url() ?: "",
+                    thumbnailUrl = details.thumbnails().firstOrNull()?.let {
+                        if (it.contains("http")) it else "https://img.youtube.com/vi/$videoId/maxresdefault.jpg"
+                    } ?: "https://img.youtube.com/vi/$videoId/maxresdefault.jpg",
                     duration = formatDuration(details.lengthSeconds()),
                     viewCount = formatViewCount(details.viewCount()),
                     formats = formats
@@ -101,18 +110,21 @@ class MainViewModel : ViewModel() {
         viewModelScope.launch {
             _uiState.value = UiState.Downloading(info)
             try {
-                val videoInfo: VideoInfo = withContext(Dispatchers.IO) {
-                    downloader.videoInfo(info.videoId)
+                val videoId = info.videoId
+                val request = com.github.kiulian.downloader.downloader.request.RequestVideoInfo(videoId)
+                val response = withContext(Dispatchers.IO) {
+                    downloader.getVideoInfo(request)
                 }
 
-                val format = videoInfo.formats().find { it.itag().id().toString() == quality }
+                val format = response.videoFormats().find { it.itag().id().toString() == quality }
                 if (format != null) {
-                    val fileName = "${sanitizeFileName(info.title)}.${format.format().extension().value()}"
+                    val ext = format.format().extension().value()
+                    val fileName = "${sanitizeFileName(info.title)}.$ext"
                     val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                     val outputFile = File(downloadsDir, fileName)
 
                     withContext(Dispatchers.IO) {
-                        downloader.download(format, outputFile.toPath(), DownloadOptions.defaults())
+                        downloadFile(format.url(), outputFile)
                     }
 
                     _uiState.value = UiState.DownloadComplete
@@ -125,6 +137,25 @@ class MainViewModel : ViewModel() {
         }
     }
 
+    private fun downloadFile(urlStr: String, outputFile: File) {
+        val url = URL(urlStr)
+        val connection = url.openConnection() as HttpURLConnection
+        connection.connectTimeout = 15000
+        connection.readTimeout = 30000
+        connection.connect()
+
+        connection.inputStream.use { input ->
+            FileOutputStream(outputFile).use { output ->
+                val buffer = ByteArray(8192)
+                var bytesRead: Int
+                while (input.read(buffer).also { bytesRead = it } != -1) {
+                    output.write(buffer, 0, bytesRead)
+                }
+            }
+        }
+        connection.disconnect()
+    }
+
     private fun buildQualityLabel(format: Format): String {
         val quality = format.videoQuality()
         val ext = format.format().extension().value()
@@ -133,6 +164,18 @@ class MainViewModel : ViewModel() {
         } else {
             "${format.format().name} - $ext"
         }
+    }
+
+    private fun extractVideoId(url: String): String? {
+        val patterns = listOf(
+            Regex("""(?:youtube\.com/watch\?v=|youtu\.be/|youtube\.com/embed/|youtube\.com/v/|youtube\.com/shorts/)([a-zA-Z0-9_-]{11})"""),
+            Regex("""^([a-zA-Z0-9_-]{11})$""")
+        )
+        for (pattern in patterns) {
+            val match = pattern.find(url)
+            if (match != null) return match.groupValues[1]
+        }
+        return null
     }
 
     private fun sanitizeFileName(name: String): String {
